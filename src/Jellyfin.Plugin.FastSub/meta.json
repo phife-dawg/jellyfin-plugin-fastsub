@@ -1,6 +1,6 @@
 {
   "category": "General",
-  "changelog": "",
+  "changelog": "First release.",
   "description": "Extracts subtitles from Matroska files through the file\u0027s index instead of reading the whole file.",
   "guid": "6205220b-24d5-4ef8-9ab6-34fb8cac75e8",
   "name": "FastSub",
