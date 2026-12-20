@@ -23,8 +23,8 @@ was watching the film.
 
 ## Requirements
 
-- **Jellyfin 12.4.0, and no other version.** FastSub depends on how that version handles subtitles. On any other version
-  it does nothing, so a Jellyfin update turns it off until FastSub is updated too.
+- **Jellyfin 12.4 or newer.** FastSub depends on how Jellyfin handles subtitles, so it checks Jellyfin's subtitle code
+  each time the server starts. See [When Jellyfin is updated](#when-jellyfin-is-updated).
 - **Linux.** It hasn't been tested on Windows or macOS, and it stays off there unless you turn on a setting.
 
 ## Which files it speeds up
@@ -45,15 +45,39 @@ that is left to ffmpeg.
 
 ## Install
 
-1. Download `fastsub_0.1.0.0.zip` from [Releases](../../releases).
-2. Create a folder named `FastSub_0.1.0.0` in Jellyfin's `plugins` folder, and unzip the file into it. With the official
-   Docker image, that folder is `/config/plugins/FastSub_0.1.0.0/`.
+### From Jellyfin
+
+Jellyfin then keeps FastSub up to date by itself.
+
+1. Open **Dashboard > Plugins**, go to the list of repositories, and add this address:
+   `https://raw.githubusercontent.com/phife-dawg/jellyfin-plugin-fastsub/main/manifest.json`
+2. Install **FastSub** from the plugin catalog, and restart Jellyfin.
+3. Look in Jellyfin's log for `FastSub active`.
+
+Jellyfin looks for new versions when it starts and once a day. A new version starts working the next time Jellyfin
+restarts.
+
+### By hand
+
+1. Download the newest `fastsub_….zip` from [Releases](../../releases).
+2. Create a folder in Jellyfin's `plugins` folder, named `FastSub_` and the version number, and unzip the file into it.
+   With the official Docker image, that is for example `/config/plugins/FastSub_0.2.0.0/`. If there is an older FastSub
+   folder, delete it.
 3. Give the folder and its files the same owner as the `plugins` folder itself. **Jellyfin must be able to write to them,
    or it won't start.** That is true for any plugin.
-4. Restart Jellyfin. For a first install, the Restart button in the dashboard is enough. If you replaced the files of a
-   copy that was already running, restart the container or the service instead, because the button keeps using the old
-   copy.
-5. Look in Jellyfin's log for `FastSub active (server 12.4.0.0)`.
+4. Restart the container or the service. For a first install, the Restart button in the dashboard is enough. For an
+   update it isn't, because the button keeps using the old copy.
+5. Look in Jellyfin's log for `FastSub active`.
+
+Version 0.1.0 doesn't update itself. To move on from it, install the newer version by hand once.
+
+## When Jellyfin is updated
+
+Most Jellyfin releases don't touch the code that FastSub depends on. The releases from 12.0 to 12.4, for example, all have
+the same one. FastSub keeps working after such an update.
+
+If Jellyfin does change that code, FastSub doesn't guess. It stays off, says so in the log, and Jellyfin uses ffmpeg until
+there is a FastSub version that knows the new code.
 
 ## Settings
 
@@ -101,16 +125,16 @@ FastSub also turns itself off until the next restart if it runs into five intern
 
 | Line | Meaning |
 | --- | --- |
-| `FastSub active (server 12.4.0.0)` | It's loaded. The line is the same when you've switched FastSub off in its settings. |
-| `FastSub inactive: ...` | It's loaded but does nothing, and the line says why. You'll normally see this on a newer Jellyfin. |
+| `FastSub active (server 12.4.0.0, subtitle rules v1)` | It's loaded. The line is the same when you've switched FastSub off in its settings. |
+| `FastSub inactive: ...` | It's loaded but does nothing, and the line says why. The usual reason is a Jellyfin update that changed the subtitle code. |
 | `Skipping disabled plugin` | Jellyfin didn't load it. You'll see this on an older Jellyfin, or if you disabled FastSub in the plugin list. |
 | `FastSub: extracted 5 subtitle tracks ... verified=True` | It extracted a file, and the result matched the file's statistics tags. |
 | `FastSub: built-in extraction will be used for ...` | It left this file to ffmpeg, and the line says why. |
 
 ## Build
 
-With the .NET 10 SDK, run `./build.sh`. The zip goes to `dist/`. The tests that some comments mention aren't in this
-repository.
+With the .NET 10 SDK, run `./build.sh`. The zip goes to `dist/`, and the script prints the MD5 that `manifest.json` needs
+for a new version. The tests that some comments mention aren't in this repository.
 
 ## License
 
