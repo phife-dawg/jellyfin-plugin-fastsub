@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html>
+<head><title>FastSub</title></head>
+<body>
+<div id="fastSubConfigPage" data-role="page" class="page type-interior pluginConfigurationPage fastSubConfigPage"
+     data-require="emby-input,emby-button,emby-checkbox">
+  <div data-role="content">
+    <div class="content-primary">
+      <h1>FastSub</h1>
+      <form class="fastSubConfigForm">
+        <label class="checkboxContainer">
+          <input is="emby-checkbox" type="checkbox" id="fastSubEnabled" />
+          <span>Enabled</span>
+        </label>
+        <div class="fieldDescription">When off, subtitles are extracted by the server's built-in ffmpeg method only.</div>
+        <br />
+        <label class="checkboxContainer">
+          <input is="emby-checkbox" type="checkbox" id="fastSubAllowUnverified" />
+          <span>Also extract files that cannot be verified</span>
+        </label>
+        <div class="fieldDescription">Files without per-track statistics normally fall back to ffmpeg. With this on they are extracted without that check.</div>
+        <br />
+        <div class="inputContainer">
+          <input is="emby-input" type="number" id="fastSubMaxParallelReads" min="1" max="64" step="1" label="Parallel reads" />
+          <div class="fieldDescription">How many reads run at once during an extraction. Default 16. A lower number puts less load on the disk the file is on while an extraction runs.</div>
+        </div>
+        <label class="checkboxContainer">
+          <input is="emby-checkbox" type="checkbox" id="fastSubEnableOnUntestedPlatforms" />
+          <span>Enable on untested platforms</span>
+        </label>
+        <div class="fieldDescription">FastSub has only been tested on Linux. On any other system it does nothing unless this is on.</div>
+        <br />
+        <div class="fieldDescription">Known difference: for a Matroska file that was damaged or altered after it was muxed, the result can differ from what ffmpeg would write, in content or in timing (the two recover differently). For files that are as their muxer wrote them the result is the same. The README that comes with the plugin has the details. To switch FastSub off for certain, disable it in the plugin list or delete its folder; this page's "Enabled" box is lost if the settings file is ever damaged.</div>
+        <br />
+        <div><button is="emby-button" type="submit" class="raised button-submit block"><span>Save</span></button></div>
+      </form>
+    </div>
+  </div>
+  <script type="text/javascript">
+    var FastSubConfig = { pluginId: "6205220b-24d5-4ef8-9ab6-34fb8cac75e8" };
+    document.querySelector('.fastSubConfigPage').addEventListener('pageshow', function () {
+      Dashboard.showLoadingMsg();
+      ApiClient.getPluginConfiguration(FastSubConfig.pluginId).then(function (config) {
+        document.querySelector('#fastSubEnabled').checked = config.Enabled;
+        document.querySelector('#fastSubAllowUnverified').checked = config.AllowUnverified;
+        document.querySelector('#fastSubMaxParallelReads').value = config.MaxParallelReads;
+        document.querySelector('#fastSubEnableOnUntestedPlatforms').checked = config.EnableOnUntestedPlatforms;
+        Dashboard.hideLoadingMsg();
+      });
+    });
+    document.querySelector('.fastSubConfigForm').addEventListener('submit', function (e) {
+      Dashboard.showLoadingMsg();
+      ApiClient.getPluginConfiguration(FastSubConfig.pluginId).then(function (config) {
+        config.Enabled = document.querySelector('#fastSubEnabled').checked;
+        config.AllowUnverified = document.querySelector('#fastSubAllowUnverified').checked;
+        config.MaxParallelReads = parseInt(document.querySelector('#fastSubMaxParallelReads').value, 10) || 16;
+        config.EnableOnUntestedPlatforms = document.querySelector('#fastSubEnableOnUntestedPlatforms').checked;
+        ApiClient.updatePluginConfiguration(FastSubConfig.pluginId, config).then(Dashboard.processPluginConfigurationUpdateResult);
+      });
+      e.preventDefault();
+      return false;
+    });
+  </script>
+</div>
+</body>
+</html>

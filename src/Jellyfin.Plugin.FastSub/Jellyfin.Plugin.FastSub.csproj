@@ -1,0 +1,50 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <AssemblyName>Jellyfin.Plugin.FastSub</AssemblyName>
+    <RootNamespace>Jellyfin.Plugin.FastSub</RootNamespace>
+    <Version>0.1.0</Version>
+    <AssemblyVersion>0.1.0.0</AssemblyVersion>
+    <FileVersion>0.1.0.0</FileVersion>
+    <Product>FastSub</Product>
+
+    <Nullable>enable</Nullable>
+    <LangVersion>latest</LangVersion>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <!-- A security notice about a package is shown, but does not break the build. -->
+    <WarningsNotAsErrors>NU1901;NU1902;NU1903;NU1904</WarningsNotAsErrors>
+
+    <!-- The same sources, packages and SDK give the same bytes: no debug data, no paths, no commit id in the DLL. -->
+    <Deterministic>true</Deterministic>
+    <DebugType>none</DebugType>
+    <DebugSymbols>false</DebugSymbols>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+    <GenerateDependencyFile>false</GenerateDependencyFile>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+  </PropertyGroup>
+
+  <!--
+    The server brings all of these itself, so none of them may end up next to the plugin: a private copy of a server
+    assembly in the plugin folder gives the plugin its own copy of the interfaces, and the server then ignores it.
+    ExcludeAssets="runtime" keeps them out, and build.sh checks it.
+
+    The version is exact on purpose. FastSub follows the subtitle rules of one server version and stays inactive on
+    any other (see Shell/ShellLimits.cs).
+  -->
+  <ItemGroup>
+    <PackageReference Include="Jellyfin.Controller" Version="[12.4.0]" ExcludeAssets="runtime" />
+    <PackageReference Include="Jellyfin.Model" Version="[12.4.0]" ExcludeAssets="runtime" />
+  </ItemGroup>
+
+  <!-- The test project is not part of this repository. -->
+  <ItemGroup>
+    <InternalsVisibleTo Include="FastSub.Shell.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="Configuration/config.html" LogicalName="Jellyfin.Plugin.FastSub.Configuration.config.html" />
+  </ItemGroup>
+
+</Project>

@@ -1,0 +1,15 @@
+{
+  "category": "General",
+  "changelog": "",
+  "description": "Extracts subtitles from Matroska files through the file\u0027s index instead of reading the whole file.",
+  "guid": "6205220b-24d5-4ef8-9ab6-34fb8cac75e8",
+  "name": "FastSub",
+  "overview": "Fast subtitle extraction for Matroska files.",
+  "owner": "phife-dawg",
+  "targetAbi": "12.4.0.0",
+  "timestamp": "2026-11-22T00:00:00.0000000Z",
+  "version": "0.1.0.0",
+  "status": "Active",
+  "autoUpdate": false,
+  "assemblies": []
+}

@@ -1,0 +1,2 @@
+# config.html is embedded in the DLL byte for byte, so line endings must be the same everywhere.
+* text=auto eol=lf

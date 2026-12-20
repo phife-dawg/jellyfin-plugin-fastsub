@@ -1,0 +1,6 @@
+<!-- Used by build.sh: makes the zip with the SDK alone, so that no zip program is needed. -->
+<Project DefaultTargets="Pack">
+  <Target Name="Pack">
+    <ZipDirectory SourceDirectory="$(Folder)" DestinationFile="$(Zip)" Overwrite="true" />
+  </Target>
+</Project>
