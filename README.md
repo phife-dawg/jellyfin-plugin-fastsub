@@ -37,7 +37,7 @@ A file has to meet all of these:
   for the whole file to go to ffmpeg.
 - It has no Opus audio. Opus tracks normally carry a small start delay that FastSub doesn't handle.
 - It has an index that lists its subtitles, and statistics tags for its subtitle tracks. MKVToolNix normally writes
-  both. Files made with ffmpeg don't have the tags, and neither do some web releases.
+  both. Files made with ffmpeg usually don't have the tags, and neither do some web releases.
 
 FastSub leaves a few other files to ffmpeg too, for example some whose picture or sound doesn't start at exactly 0:00.
 How much of your library it covers depends on where your files come from. Jellyfin's log gives the reason for each file
@@ -65,11 +65,12 @@ restarts.
    folder, delete it.
 3. Give the folder and its files the same owner as the `plugins` folder itself. **Jellyfin must be able to write to them,
    or it won't start.** That is true for any plugin.
-4. Restart the container or the service. For a first install, the Restart button in the dashboard is enough. For an
-   update it isn't, because the button keeps using the old copy.
+4. Restart Jellyfin. The Restart button in the dashboard is enough. If you replaced the files in an existing folder
+   instead of making a new one, restart the container or the service, because the button then keeps using the old copy.
 5. Look in Jellyfin's log for `FastSub active`.
 
-Version 0.1.0 doesn't update itself. To move on from it, install the newer version by hand once.
+Version 0.1.0 doesn't update itself. To move on from it, install the newer version once, either way. After that,
+Jellyfin updates FastSub by itself if the address above is in its list of repositories.
 
 ## When Jellyfin is updated
 
@@ -98,9 +99,9 @@ file, and what viewers notice hasn't been measured.
 
 - **To turn it off,** untick **Enabled** and click **Save**. If FastSub is reading a file right then, it finishes reading,
   but the result is thrown away.
-- **To keep it off for good,** disable FastSub in the plugin list and restart Jellyfin. The **Enabled** box alone isn't
-  a guarantee: if Jellyfin's settings file for FastSub is ever damaged, Jellyfin goes back to the defaults, and FastSub
-  is on again.
+- **To keep it off for good,** open **Dashboard > Plugins > FastSub**, turn off **Enable plugin**, and restart Jellyfin.
+  The **Enabled** box in the settings alone isn't a guarantee: if Jellyfin's settings file for FastSub is ever damaged,
+  Jellyfin goes back to the defaults, and FastSub is on again.
 - **To remove it,** delete its folder from `plugins` and restart the container or the service. The subtitles it has
   already extracted are ordinary Jellyfin cache files and keep working.
 
@@ -113,9 +114,9 @@ FastSub also turns itself off until the next restart if it runs into five intern
 - **Files damaged or altered after they were made can give a different one.** FastSub leaves most of them to ffmpeg. Of
   550 deliberately damaged test files it extracted 109, and 5 of those differed from ffmpeg's result, in timing or in
   which lines were kept.
-- **To have ffmpeg redo a file,** turn FastSub off, delete that video's folder in Jellyfin's `data/subtitles`, and play
-  the video with the subtitle on before you turn FastSub back on. The folders are named by Jellyfin's ID for the video,
-  not by its title.
+- **To have ffmpeg redo a file,** turn FastSub off, delete that video's subtitle folder, and play the video with the
+  subtitle on before you turn FastSub back on. The folder is `data/subtitles/<first two characters of the ID>/<ID>`,
+  where the ID is Jellyfin's ID for the video, written with hyphens.
 - **It has limits.** It reads two files at a time. Two more can wait their turn, and go to ffmpeg if that takes longer
   than 30 seconds. Any others go to ffmpeg right away. So does a file that takes longer than 10 minutes, or longer than
   Jellyfin's own time limit for extracting subtitles if that is shorter. It uses roughly 300 MB of extra memory at most.
@@ -127,7 +128,7 @@ FastSub also turns itself off until the next restart if it runs into five intern
 | --- | --- |
 | `FastSub active (server 12.4.0.0, subtitle rules v1)` | It's loaded. The line is the same when you've switched FastSub off in its settings. |
 | `FastSub inactive: ...` | It's loaded but does nothing, and the line says why. The usual reason is a Jellyfin update that changed the subtitle code. |
-| `Skipping disabled plugin` | Jellyfin didn't load it. You'll see this on an older Jellyfin, or if you disabled FastSub in the plugin list. |
+| `Skipping disabled plugin` | Jellyfin didn't load it. You'll see this on an older Jellyfin, or if you turned off **Enable plugin**. |
 | `FastSub: extracted 5 subtitle tracks ... verified=True` | It extracted a file, and the result matched the file's statistics tags. |
 | `FastSub: built-in extraction will be used for ...` | It left this file to ffmpeg, and the line says why. |
 
