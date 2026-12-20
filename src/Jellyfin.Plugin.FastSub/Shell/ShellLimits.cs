@@ -10,9 +10,6 @@ namespace Jellyfin.Plugin.FastSub.Shell;
 /// </summary>
 internal sealed class ShellLimits
 {
-    /// <summary>The server versions whose rules <see cref="BuiltInRules"/> replicates. On any other version the plugin stays inactive.</summary>
-    internal static readonly Version[] SupportedServerVersions = { new Version(12, 4, 0, 0) };
-
     /// <summary>The built-in encoder the registrator is willing to wrap. Compared by name: no reference to its assembly.</summary>
     internal const string BuiltInEncoderTypeName = "MediaBrowser.MediaEncoding.Subtitles.SubtitleEncoder";
 
@@ -103,23 +100,5 @@ internal sealed class ShellLimits
         }
 
         return ms >= long.MaxValue / 4 ? long.MaxValue / 4 : (long)ms;
-    }
-
-    public static bool IsSupportedServerVersion(Version? version)
-    {
-        if (version is null)
-        {
-            return false;
-        }
-
-        foreach (Version supported in SupportedServerVersions)
-        {
-            if (supported.Equals(version))
-            {
-                return true;
-            }
-        }
-
-        return false;
     }
 }

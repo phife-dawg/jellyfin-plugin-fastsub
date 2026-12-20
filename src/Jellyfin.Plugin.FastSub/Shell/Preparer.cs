@@ -32,6 +32,12 @@ internal interface IPreparer
     ValueTask<string?> ForStream(MediaStream subtitleStream, MediaSourceInfo mediaSource, CancellationToken cancellationToken);
 
     ValueTask<string?> ForSource(MediaSourceInfo mediaSource, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// The cache folder under which every call of the built-in for this source has to be counted, also one for which PREPARE
+    /// answered null; null if that is not necessary.
+    /// </summary>
+    string? FolderToCount(string? mediaSourceId);
 }
 
 /// <summary>
@@ -60,6 +66,7 @@ internal sealed class Preparer : IPreparer
     private readonly IServerConfigurationManager _serverConfig;
     private readonly ISubtitleExtractor _extractor;
     private readonly ShellLimits _limits;
+    private readonly CacheRules _rules;
     private readonly ICacheFiles _files;
     private readonly FallbackLog _log;
     private readonly ConfigReader _config;
@@ -67,9 +74,11 @@ internal sealed class Preparer : IPreparer
     private readonly DeclineCache _declines;
     private readonly FolderGate _gate = new FolderGate();
     private readonly InFlightCalls _inFlight;
+    private readonly BoundedCache<string, string> _refused = new BoundedCache<string, string>(512);     // folder, streams
     private readonly SemaphoreSlim _runSlots;
     private readonly CancellationToken _shutdown;
 
+    /// <param name="rules">The rule set of the running server.</param>
     /// <param name="files">null: the real file system.</param>
     /// <param name="configuration">null: the plugin object's configuration.</param>
     /// <param name="uninstalling">null: the plugin's uninstall flag.</param>
@@ -89,6 +98,7 @@ internal sealed class Preparer : IPreparer
         ShellLimits limits,
         InFlightCalls inFlight,
         CancellationToken shutdown,
+        CacheRules rules,
         ICacheFiles? files = null,
         Func<PluginConfiguration?>? configuration = null,
         Func<bool>? uninstalling = null,
@@ -100,6 +110,7 @@ internal sealed class Preparer : IPreparer
         _serverConfig = serverConfig;
         _extractor = extractor;
         _limits = limits;
+        _rules = rules;
         _inFlight = inFlight;
         _shutdown = shutdown;
         _files = files ?? PhysicalCacheFiles.Instance;
@@ -115,6 +126,8 @@ internal sealed class Preparer : IPreparer
             {
                 _verdicts.ClearVerdicts();
                 _declines.ClearDeclines();
+                _inFlight.ForgetWritten();
+                _refused.Clear();
             },
             limits,
             _log,
@@ -157,13 +170,14 @@ internal sealed class Preparer : IPreparer
             }
 
             // An ordinary external subtitle file, decided earlier. Lookups by the request's id are harmless:
-            // entries are only ever stored under ids PREPARE examined.
-            if (_verdicts.IsSkipped(requestedId, subtitleStreamIndex))
+            // entries are only ever stored under ids PREPARE examined. Where the stream list matters, the number may belong to
+            // another stream by now, and the source is looked up for every request anyway.
+            if (!_rules.DependsOnStreams && _verdicts.IsSkipped(requestedId, subtitleStreamIndex))
             {
                 return default;
             }
 
-            // The hot path, before the source is resolved: null = use the path stored in the verdict.
+            // The hot path, before the source is resolved. It has no answer where the stream list matters.
             if (HotPath(requestedId, null, subtitleStreamIndex))
             {
                 return default;
@@ -176,7 +190,7 @@ internal sealed class Preparer : IPreparer
             }
 
             // No static source with that id, a pending metadata probe, or no such subtitle stream: nothing to do.
-            if (!SourceResolver.TryResolve(_mediaSources, item, mediaSourceId, subtitleStreamIndex, out MediaSourceInfo source, out MediaStream stream, out bool probePending))
+            if (!SourceResolver.TryResolve(_mediaSources, item, mediaSourceId, subtitleStreamIndex, _rules.DependsOnStreams, out MediaSourceInfo source, out MediaStream stream, out bool probePending))
             {
                 if (probePending)
                 {
@@ -244,6 +258,14 @@ internal sealed class Preparer : IPreparer
         }
     }
 
+    /// <summary>
+    /// Where the stream list matters, PREPARE can find everything fresh and the built-in still extract: it reads the list
+    /// again, and a subtitle file may have been added beside the video since. It also writes there for a subtitle file it
+    /// converts. A run for the list as it was must not put its files under such a call's, so all calls are counted.
+    /// </summary>
+    public string? FolderToCount(string? mediaSourceId)
+        => _rules.DependsOnStreams && Guid.TryParse(mediaSourceId, out _) ? _paths.GetSubtitleFolderPath(mediaSourceId) : null;
+
     // ----------------------------------------------------------------------------------------------------------
     // the core
     // ----------------------------------------------------------------------------------------------------------
@@ -283,7 +305,7 @@ internal sealed class Preparer : IPreparer
             }
 
             // Hot path.
-            if (HotPath(id, source.Path, requestedStream?.Index))
+            if (HotPath(id, source, requestedStream?.Index))
             {
                 return null;
             }
@@ -334,7 +356,7 @@ internal sealed class Preparer : IPreparer
             {
                 if (stat.Exists)
                 {
-                    _verdicts.SetAllFresh(id, version, source.Path, Required(extractable));
+                    _verdicts.SetAllFresh(id, version, source.Path, Required(extractable), DescribeStreams(source.Path, extractable));
                 }
 
                 return null;
@@ -349,7 +371,8 @@ internal sealed class Preparer : IPreparer
             stage = StagePrepare;
 
             // Can every stale stream be produced? Pure, no I/O.
-            signature = Signature(stale);
+            string? streams = DescribeStreams(source.Path, extractable);
+            signature = Signature(stale, streams);
             if (!IsEligible(source, stale, stat, out string reason, out string detail))
             {
                 Decline(version, signature, reason, detail, DeclineLifetime.Permanent, source.Path);
@@ -365,6 +388,13 @@ internal sealed class Preparer : IPreparer
             if (_declines.IsUnstable(id))
             {
                 return folder;      // the source changed under a recent run
+            }
+
+            if (WasNotAccepted(folder, version, streams, stale, stat))
+            {
+                _log.NotAccepted(source.Path);
+                Decline(version, signature, ShellReason.NotAccepted, "the server extracted these streams again after FastSub had", DeclineLifetime.Permanent, source.Path);
+                return folder;
             }
 
             if (_inFlight.Any(folder))
@@ -413,7 +443,7 @@ internal sealed class Preparer : IPreparer
                 }
 
                 // A follower never extracts. It only looks: everything fresh, or delegate.
-                if (HotPath(id, source.Path, requestedStream?.Index))
+                if (HotPath(id, source, requestedStream?.Index))
                 {
                     return null;
                 }
@@ -458,13 +488,14 @@ internal sealed class Preparer : IPreparer
                     // Another request finished between the first freshness check and the entry into the folder gate.
                     if (stat0.Exists)
                     {
-                        _verdicts.SetAllFresh(id, version, source.Path, Required(extractable));
+                        _verdicts.SetAllFresh(id, version, source.Path, Required(extractable), DescribeStreams(source.Path, extractable));
                     }
 
                     return null;
                 }
 
-                signature = Signature(stale);
+                streams = DescribeStreams(source.Path, extractable);
+                signature = Signature(stale, streams);
                 if (!IsEligible(source, stale, stat0, out reason, out detail))
                 {
                     Decline(version, signature, reason, detail, DeclineLifetime.Permanent, source.Path);
@@ -654,36 +685,75 @@ internal sealed class Preparer : IPreparer
                     return folder;
                 }
 
-                // Subtitle files (already synced), in request order.
-                stage = StageCommit;
-                outcome.Commit();
-
-                // Sidecars, same order, each through a temporary file and a rename, so that no reader sees one half
-                // written. They come last: a subtitle file without a matching sidecar is stale, so a failure in between
-                // leaves a state the built-in repairs, while a new sidecar next to an old file would be judged fresh.
-                stage = StageSidecar;
-                string meta = BuiltInRules.FormatCacheMeta(stat1.Length, stat1.LastWriteTimeUtc);
-                foreach (TrackOutput output in outputs)
+                // What the sidecars will say, one per output and in the same order.
+                var sidecars = new string[outputs.Count];
+                for (int i = 0; i < sidecars.Length; i++)
                 {
-                    string metaPath = BuiltInRules.GetCacheMetaPath(output.OutputPath);
-                    string metaTemp = metaPath + ShellLimits.TempSuffix;
-                    try
+                    sidecars[i] = _rules.FormatCacheMeta(stale[i], stat1.Length, stat1.LastWriteTimeUtc);
+                }
+
+                // A file name is the public number of a stream. When a subtitle file is added beside the video or removed, the
+                // same name stands for another track in requests that see the new list, and only the sidecar tells which. If
+                // the built-in is extracting for such a request, it would write its sidecar for the track that is put there now.
+                stage = StageCommit;
+                if (streams is not null && !_inFlight.TryBeginCommit(folder))
+                {
+                    Decline(version, signature, ShellReason.Busy, "the built-in is extracting for this file", DeclineLifetime.DoNotCache, source.Path);
+                    return folder;
+                }
+
+                try
+                {
+                    // For the same reason the old sidecars go first: one left by an interruption would vouch for the new files.
+                    if (streams is not null)
                     {
-                        _files.WriteAllText(metaTemp, meta);
-                        _files.Move(metaTemp, metaPath);
+                        foreach (TrackOutput output in outputs)
+                        {
+                            _files.Delete(BuiltInRules.GetCacheMetaPath(output.OutputPath));
+                        }
                     }
-                    catch (Exception)
+
+                    // Subtitle files (already synced), in request order.
+                    outcome.Commit();
+
+                    // Sidecars, same order, each through a temporary file and a rename, so that no reader sees one half
+                    // written. They come last: a subtitle file without a matching sidecar is stale, so a failure in between
+                    // leaves a state the built-in repairs, while a new sidecar next to an old file would be judged fresh.
+                    stage = StageSidecar;
+                    for (int i = 0; i < sidecars.Length; i++)
                     {
+                        string metaPath = BuiltInRules.GetCacheMetaPath(outputs[i].OutputPath);
+                        string metaTemp = metaPath + ShellLimits.TempSuffix;
                         try
                         {
-                            _files.Delete(metaTemp);
+                            _files.WriteAllText(metaTemp, sidecars[i]);
+                            _files.Move(metaTemp, metaPath);
                         }
                         catch (Exception)
                         {
-                            // The next run in this folder removes it.
-                        }
+                            try
+                            {
+                                _files.Delete(metaTemp);
+                            }
+                            catch (Exception)
+                            {
+                                // The next run in this folder removes it.
+                            }
 
-                        throw;
+                            throw;
+                        }
+                    }
+
+                    if (streams is not null)
+                    {
+                        _inFlight.Wrote(folder, version, streams);
+                    }
+                }
+                finally
+                {
+                    if (streams is not null)
+                    {
+                        _inFlight.EndCommit(folder);
                     }
                 }
 
@@ -696,7 +766,7 @@ internal sealed class Preparer : IPreparer
                     return folder;
                 }
 
-                _verdicts.SetAllFresh(id, MakeVersion(id, stat1), source.Path, Required(extractable));
+                _verdicts.SetAllFresh(id, MakeVersion(id, stat1), source.Path, Required(extractable), streams);
 
                 _log.Extracted(source.Path, outcome);
                 return null;
@@ -792,7 +862,8 @@ internal sealed class Preparer : IPreparer
     /// <summary>
     /// The hot path: a valid verdict answers the request with at most one GetFileInfo and one File.Exists.
     /// </summary>
-    private bool HotPath(Guid id, string? sourcePath, int? streamIndex)
+    /// <param name="source">null: not known yet. The path stored in the verdict is used, if the verdict does not depend on more.</param>
+    private bool HotPath(Guid id, MediaSourceInfo? source, int? streamIndex)
     {
         if (!_verdicts.TryGetValid(id, out Verdict verdict))
         {
@@ -801,9 +872,25 @@ internal sealed class Preparer : IPreparer
 
         if (verdict is not AllFreshVerdict fresh)
         {
-            return true;            // NothingToDo
+            // NothingToDo. It says nothing about the streams it was made from, and to look at them again costs no I/O.
+            return !_rules.DependsOnStreams;
         }
 
+        if (fresh.Streams is not null)
+        {
+            if (source is null)
+            {
+                return false;       // the caller finds the source and asks again; the verdict stays
+            }
+
+            if (!string.Equals(DescribeStreams(source), fresh.Streams, StringComparison.Ordinal))
+            {
+                _verdicts.Remove(id);
+                return false;
+            }
+        }
+
+        string? sourcePath = source?.Path;
         FileSystemMetadata stat = _fileSystem.GetFileInfo(string.IsNullOrEmpty(sourcePath) ? fresh.SourcePath : sourcePath);
         if (!stat.Exists || stat.Length != fresh.Version.Length || stat.LastWriteTimeUtc.Ticks != fresh.Version.LastWriteTimeUtcTicks)
         {
@@ -834,6 +921,88 @@ internal sealed class Preparer : IPreparer
         return true;
     }
 
+    /// <summary>
+    /// <see cref="CacheRules.DescribeStreams"/>. Also null if the server's own way of counting the streams fails for this list;
+    /// <see cref="IsEligible"/> declines it then, for that very reason.
+    /// </summary>
+    private string? DescribeStreams(string sourcePath, List<StaleStream> extractable)
+    {
+        try
+        {
+            return _rules.DescribeStreams(sourcePath, extractable);
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>What a verdict about this source would depend on. Null if that cannot be told; it then matches no verdict that depends on it.</summary>
+    private string? DescribeStreams(MediaSourceInfo source)
+    {
+        try
+        {
+            List<StaleStream>? extractable = BuiltInRules.EnumerateExtractable(source, _paths);
+            return extractable is null ? null : DescribeStreams(source.Path, extractable);
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// True if twice in a row a sidecar FastSub wrote for exactly this video, path and stream list has been replaced by one
+    /// that names another path, although no request was left to the built-in in between. The built-in then does not accept what
+    /// FastSub writes, and without this check the two would replace each other's files for ever. No server does that today. It
+    /// would happen if a later one named the video by another path (<see cref="BuiltInRules.ResolveSymlink"/>). Once can be
+    /// chance: a link that was changed while the built-in was at work.
+    /// </summary>
+    private bool WasNotAccepted(string folder, FileVersion version, string? streams, List<StaleStream> stale, FileSystemMetadata stat)
+    {
+        if (streams is null || !_inFlight.WroteLast(folder, version, streams))
+        {
+            return false;
+        }
+
+        try
+        {
+            foreach (StaleStream candidate in stale)
+            {
+                string metaPath = BuiltInRules.GetCacheMetaPath(candidate.CachePath);
+                if (!_files.Exists(candidate.CachePath) || !_files.Exists(metaPath))
+                {
+                    continue;
+                }
+
+                // The path, as a hash, is the last field. A sidecar that differs in another one is about another stream list.
+                string found = _files.ReadAllText(metaPath);
+                string expected = _rules.FormatCacheMeta(candidate, stat.Length, stat.LastWriteTimeUtc);
+                if (!string.Equals(found, expected, StringComparison.Ordinal) && found.StartsWith(expected[..(expected.LastIndexOf(':') + 1)], StringComparison.Ordinal))
+                {
+                    if (!_inFlight.ForgetWritten(folder))
+                    {
+                        return false;       // another request has just seen the same
+                    }
+
+                    if (_refused.TryGet(folder, out string before) && string.Equals(before, streams, StringComparison.Ordinal))
+                    {
+                        return true;
+                    }
+
+                    _refused.Set(folder, streams);
+                    return false;
+                }
+            }
+        }
+        catch (Exception)
+        {
+            // Not known. The run goes on, and its result is checked again next time.
+        }
+
+        return false;
+    }
+
     private static FileVersion MakeVersion(Guid id, FileSystemMetadata stat)
         => stat.Exists ? new FileVersion(id, stat.Length, stat.LastWriteTimeUtc.Ticks) : new FileVersion(id, 0, 0);
 
@@ -854,7 +1023,7 @@ internal sealed class Preparer : IPreparer
         var stale = new List<StaleStream>();
         foreach (StaleStream candidate in extractable)
         {
-            if (!BuiltInRules.IsCachedSubtitleFresh(candidate.CachePath, candidate.SourcePath, _fileSystem, _files))
+            if (!_rules.IsCachedSubtitleFresh(candidate, _fileSystem, _files))
             {
                 stale.Add(candidate);
             }
@@ -870,7 +1039,7 @@ internal sealed class Preparer : IPreparer
         {
             foreach (StaleStream candidate in extractable)
             {
-                if (!BuiltInRules.IsCachedSubtitleFresh(candidate.CachePath, candidate.SourcePath, _fileSystem, _files))
+                if (!_rules.IsCachedSubtitleFresh(candidate, _fileSystem, _files))
                 {
                     return false;
                 }
@@ -897,7 +1066,8 @@ internal sealed class Preparer : IPreparer
         }
     }
 
-    private static string Signature(List<StaleStream> stale)
+    /// <summary>What a remembered decline was about: the stale streams, and whatever else the running server's rules depend on.</summary>
+    private static string Signature(List<StaleStream> stale, string? streams)
     {
         var builder = new StringBuilder();
         foreach (StaleStream candidate in stale)
@@ -910,7 +1080,7 @@ internal sealed class Preparer : IPreparer
             builder.Append(candidate.Stream.Index.ToString(CultureInfo.InvariantCulture)).Append('.').Append(candidate.Extension);
         }
 
-        return builder.ToString();
+        return builder.Append(streams).ToString();
     }
 
     /// <summary>

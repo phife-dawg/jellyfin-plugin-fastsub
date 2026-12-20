@@ -22,7 +22,7 @@ namespace Jellyfin.Plugin.FastSub;
 /// (<see cref="FastSubtitleEncoder"/>).
 /// </summary>
 /// <remarks>
-/// How the host uses this type (Jellyfin 12.4.0): it is found by reflection over the plugin assembly's exported
+/// How the host uses this type: it is found by reflection over the plugin assembly's exported
 /// concrete types and created with <c>Activator.CreateInstance</c> (<c>PluginManager.RegisterServices</c>), so it must
 /// be public with a public parameterless constructor. It is called right after the host's own registrations, on the
 /// same collection, before the container is built (<c>ApplicationHost.Init</c>).
@@ -76,16 +76,9 @@ public sealed class ServiceRegistrator : IPluginServiceRegistrator
             return;
         }
 
-        // ---- 1. the server version (BuiltInRules replicates the private rules of one version) ----
-        Version? serverVersion = applicationHost?.ApplicationVersion;
-        StartupFacts.SetServerVersion(serverVersion);
-        if (!ShellLimits.IsSupportedServerVersion(serverVersion))
-        {
-            StartupFacts.RegistratorDeclined("server version " + (serverVersion?.ToString() ?? "unknown") + " is not a version this plugin was verified against (" + SupportedVersionsText() + ")");
-            return;
-        }
+        StartupFacts.SetServerVersion(applicationHost?.ApplicationVersion);      // for the start-up line only
 
-        // ---- 2. observe the collection (read-only) ----
+        // ---- 1. observe the collection (read-only) ----
         Type serviceType = typeof(ISubtitleEncoder);
         int plain = 0;
         int last = -1;
@@ -136,29 +129,74 @@ public sealed class ServiceRegistrator : IPluginServiceRegistrator
             return;
         }
 
-        Version? implementationVersion = implementationType.Assembly.GetName().Version;
-        if (!ShellLimits.IsSupportedServerVersion(implementationVersion))
-        {
-            StartupFacts.RegistratorDeclined("subtitle encoder version " + (implementationVersion?.ToString() ?? "unknown") + " is not a version this plugin was verified against (" + SupportedVersionsText() + ")");
-            return;
-        }
-
         if (services.IsReadOnly)
         {
             StartupFacts.RegistratorDeclined("the service collection is read-only");
             return;
         }
 
-        // ---- 3. build the replacement (nothing is modified yet) ----
-        var factory = new DecoratorFactory(implementationType);
+        // ---- 2. the server's code (BuiltInRules replicates private rules, so the code must be one they were taken from) ----
+        CacheRules? rules = Recognise(implementationType);
+        if (rules is null)
+        {
+            return;
+        }
+
+        // ---- 3. everything FastSub uses of the server is still there ----
+        if (!HasServerMembers())
+        {
+            return;
+        }
+
+        // ---- 4. build the replacement (nothing is modified yet) ----
+        var factory = new DecoratorFactory(implementationType, rules);
         var replacement = new ServiceDescriptor(serviceType, factory.Create, ServiceLifetime.Singleton);
 
-        // ---- 4. the one mutation: same index, same service type, same lifetime ----
+        // ---- 5. the one mutation: same index, same service type, same lifetime ----
         services[last] = replacement;
-        StartupFacts.Replaced();
+        StartupFacts.Replaced(rules.Name);
     }
 
-    private static string SupportedVersionsText() => string.Join(", ", (object[])ShellLimits.SupportedServerVersions);
+    /// <summary>The rules for the code of the running server, or null, with the reason recorded, if there are none.</summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static CacheRules? Recognise(Type encoderType)
+    {
+        string fingerprint;
+        try
+        {
+            fingerprint = ServerCode.Fingerprint(encoderType);
+        }
+        catch (Exception ex)
+        {
+            StartupFacts.RegistratorDeclined("the server's subtitle code could not be examined (" + ex.GetType().Name + ")");
+            return null;
+        }
+
+        CacheRules? rules = CacheRules.Find(fingerprint);
+        if (rules is null)
+        {
+            StartupFacts.RegistratorDeclined("this version of FastSub does not know the subtitle code of this Jellyfin (server "
+                + (StartupFacts.ServerVersion ?? "unknown") + ", code " + fingerprint + "); a newer FastSub may");
+        }
+
+        return rules;
+    }
+
+    /// <summary>False, with the reason recorded, if a public part of the server FastSub uses is no longer as it was when FastSub was compiled.</summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static bool HasServerMembers()
+    {
+        try
+        {
+            ServerMembers.Require();
+            return true;
+        }
+        catch (Exception ex)
+        {
+            StartupFacts.RegistratorDeclined("this version of FastSub does not fit this Jellyfin (server " + (StartupFacts.ServerVersion ?? "unknown") + ", " + LogText.Exception(ex) + "); a newer FastSub may");
+            return false;
+        }
+    }
 }
 
 /// <summary>
@@ -186,10 +224,12 @@ internal sealed class DecoratorFactory
 {
     private static string? s_wrapFailure;
     private readonly Type _originalImplementationType;
+    private readonly object _rules;     // a CacheRules; not typed as one, for the reason given above
 
-    public DecoratorFactory(Type originalImplementationType)
+    public DecoratorFactory(Type originalImplementationType, CacheRules rules)
     {
         _originalImplementationType = originalImplementationType;
+        _rules = rules;
     }
 
     /// <summary>The type name of the exception that made the factory return the bare built-in, or null.</summary>
@@ -201,7 +241,7 @@ internal sealed class DecoratorFactory
         object inner = ActivatorUtilities.CreateInstance(serviceProvider, _originalImplementationType);
         try
         {
-            return Wrap(inner, serviceProvider);
+            return Wrap(inner, serviceProvider, _rules);
         }
         catch (Exception ex)
         {
@@ -212,7 +252,7 @@ internal sealed class DecoratorFactory
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static object Wrap(object inner, IServiceProvider serviceProvider)
+    private static object Wrap(object inner, IServiceProvider serviceProvider, object rules)
     {
         // The five services are constructor parameters of the built-in SubtitleEncoder itself, so they exist once the
         // inner has been built and asking for them cannot introduce a dependency cycle.
@@ -237,7 +277,7 @@ internal sealed class DecoratorFactory
 
         ShellLimits limits = ShellLimits.CreateDefault();
         var extractor = new MatroskaSubtitleExtractor(new SemaphoreSlim(limits.MaxHeavyRuns, limits.MaxHeavyRuns));
-        var decorator = new FastSubtitleEncoder((ISubtitleEncoder)inner, mediaSources, paths, fileSystem, serverConfig, logger, extractor, limits, mediaEncoder);
+        var decorator = new FastSubtitleEncoder((ISubtitleEncoder)inner, mediaSources, paths, fileSystem, serverConfig, logger, extractor, limits, mediaEncoder, (CacheRules)rules);
         StartupFacts.Wrapped();
         return decorator;
     }
@@ -255,6 +295,7 @@ internal static class StartupFacts
     private static int s_logged;
     private static string? s_declined;
     private static string? s_serverVersion;
+    private static string? s_rules;
 
     internal static bool HasRegistratorRun => Volatile.Read(ref s_registratorRan) != 0;
 
@@ -264,9 +305,15 @@ internal static class StartupFacts
 
     internal static string? DeclinedReason => Volatile.Read(ref s_declined);
 
+    internal static string? ServerVersion => Volatile.Read(ref s_serverVersion);
+
     internal static void RegistratorRan() => Volatile.Write(ref s_registratorRan, 1);
 
-    internal static void Replaced() => Volatile.Write(ref s_replaced, 1);
+    internal static void Replaced(string rules)
+    {
+        Volatile.Write(ref s_rules, rules);
+        Volatile.Write(ref s_replaced, 1);
+    }
 
     internal static void Wrapped() => Volatile.Write(ref s_wrapped, 1);
 
@@ -277,7 +324,7 @@ internal static class StartupFacts
     /// <summary>The startup line: whether it is a Warning, and its text.</summary>
     internal static (bool Warning, string Message) Describe(bool testedPlatform)
     {
-        string server = Volatile.Read(ref s_serverVersion) ?? "unknown";
+        string server = (ServerVersion ?? "unknown") + ", subtitle rules " + (Volatile.Read(ref s_rules) ?? "unknown");
         string? wrapFailure = DecoratorFactory.WrapFailure;
         if (wrapFailure is not null)
         {
@@ -321,8 +368,8 @@ internal static class StartupFacts
             }
 
             (bool warning, string message) = Describe(OperatingSystem.IsLinux());
-            // The whole line is the plugin's own text; the only outside parts are version numbers, exception type names and
-            // the OS description (cleaned). ":l" keeps Serilog from putting it in quotes; it means nothing to other loggers.
+            // The whole line is the plugin's own text; the only outside parts are version numbers, exception type names, one
+            // exception message and the OS description (the last two cleaned). ":l" keeps Serilog from putting it in quotes; it means nothing to other loggers.
             if (warning)
             {
                 logger.LogWarning("{Message:l}", message);

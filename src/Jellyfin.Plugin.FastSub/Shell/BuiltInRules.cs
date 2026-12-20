@@ -2,6 +2,9 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
+using System.Runtime.CompilerServices;
+using System.Security.Cryptography;
+using System.Text;
 using Jellyfin.Plugin.FastSub.Extraction;
 using MediaBrowser.Controller.IO;
 using MediaBrowser.Controller.MediaEncoding;
@@ -13,8 +16,8 @@ using MediaBrowser.Model.MediaInfo;
 namespace Jellyfin.Plugin.FastSub.Shell;
 
 /// <summary>
-/// The rules of the server's own subtitle encoder, Jellyfin 12.4.0. Everything the plugin knows about the built-in
-/// encoder's private behaviour is in this one file.
+/// The rules of the server's own subtitle encoder, as far as they are private. The ones that differ between server versions
+/// are in <see cref="CacheRules"/>; when the server reads a video's streams again is in <see cref="SourceResolver"/>.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -23,13 +26,17 @@ namespace Jellyfin.Plugin.FastSub.Shell;
 /// <see cref="GetExtractableSubtitleFormat"/>, <see cref="GetExtractableSubtitleFileExtension"/>,
 /// <see cref="IsCodecCopyable"/>, <see cref="GetCacheMetaPath"/>, <see cref="FormatCacheMeta"/>,
 /// <see cref="IsCachedSubtitleFresh"/> and the condition in <see cref="RequestTriggersExtraction"/>. Adapted:
-/// <see cref="EnumerateExtractable"/>. Changed in 2026: the methods are static, the file system is passed in, and
-/// small differences in form that do not change a result.
+/// <see cref="EnumerateExtractable"/>. From the same file at commit <c>805600b46a43cb14ff88b0b00a9ff8890831b08d</c>
+/// ("Fix stale subtitle caches after stream indices change"): <see cref="FormatCacheMetaV2"/> and
+/// <see cref="IsCachedSubtitleFreshV2"/>. From <c>Emby.Server.Implementations/Library/MediaSourceManager.cs</c>, tag
+/// <c>v12.4</c>: the condition in <see cref="ResolveSymlink"/>. Changed in 2026: the methods are static, the file system is
+/// passed in, and small differences in form that do not change a result.
 /// </para>
 /// <para>
 /// They are copied because they are private in the server and FastSub must come to exactly the same answers: a cache
 /// file with another name or another sidecar would not be used. The plugin never calls a private method of the
-/// server, and the registrator refuses to wrap the encoder of any other server version.
+/// server, and the registrator refuses to wrap an encoder whose code it does not know (<see cref="ServerCode"/>, which also
+/// says what that does not cover).
 /// </para>
 /// <para>
 /// Where a public server API produces a value, the plugin calls that API (the stream predicates of
@@ -186,7 +193,7 @@ internal static class BuiltInRules
             }
 
             string sourcePath = string.IsNullOrEmpty(stream.Path) ? mediaSource.Path : stream.Path;
-            result.Add(new StaleStream(stream, extension, outputPath, sourcePath));
+            result.Add(new StaleStream(mediaSource, stream, extension, outputPath, sourcePath));
         }
 
         return result;
@@ -199,8 +206,24 @@ internal static class BuiltInRules
     internal static int GetStreamIndexForFfmpeg(MediaSourceInfo mediaSource, MediaStream subtitleStream)
         => EncodingHelper.GetSubtitleStreamIndexForFfmpeg(mediaSource, subtitleStream);
 
+    /// <summary>
+    /// From Jellyfin's <c>MediaSourceManager.ResolveSymlinkPaths</c>. <c>GetSubtitles</c> of the built-in takes its media
+    /// source from <c>GetPlaybackMediaSources</c>, where the path of a file that is a symbolic link has been replaced by the
+    /// path of the file it points to. <c>GetStaticMediaSources</c> leaves the link in place. Size and time are the same by either
+    /// path, because <c>IFileSystem.GetFileInfo</c> follows the link, but the second rule set writes the path into the sidecar.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    internal static void ResolveSymlink(MediaSourceInfo mediaSource)
+    {
+        if (mediaSource.Protocol == MediaProtocol.File
+            && FileSystemHelper.ResolveLinkTarget(mediaSource.Path, returnFinalTarget: true) is { Exists: true } target)
+        {
+            mediaSource.Path = target.FullName;
+        }
+    }
+
     // ------------------------------------------------------------------------------------------------------------
-    // Freshness of a cache file, and the sidecar that records it
+    // Freshness of a cache file, and the sidecar that records it: tag v12.4
     // ------------------------------------------------------------------------------------------------------------
 
     /// <summary>From Jellyfin's <c>SubtitleEncoder.GetCacheMetaPath</c>.</summary>
@@ -248,6 +271,66 @@ internal static class BuiltInRules
         {
             FileSystemMetadata sourceInfo = fileSystem.GetFileInfo(sourcePath);
             string expected = FormatCacheMeta(sourceInfo.Length, sourceInfo.LastWriteTimeUtc);
+            string actual = files.ReadAllText(metaPath);
+            return string.Equals(expected, actual, StringComparison.Ordinal);
+        }
+        catch (IOException)
+        {
+            return false;
+        }
+    }
+
+    // ------------------------------------------------------------------------------------------------------------
+    // The same since commit 805600b
+    // ------------------------------------------------------------------------------------------------------------
+
+    /// <summary>
+    /// From Jellyfin's <c>SubtitleEncoder.FormatCacheMeta</c> since commit 805600b, without the look at the source file:
+    /// <c>v2</c>, the number ffmpeg gives the stream, the version of the source as <see cref="FormatCacheMeta"/> writes it
+    /// (empty if there is no source file), and the SHA-256 of the source's path.
+    /// </summary>
+    internal static string FormatCacheMetaV2(int streamIndex, string revision, string? sourcePath)
+    {
+        string sourceId = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(sourcePath ?? string.Empty)));
+        return string.Create(CultureInfo.InvariantCulture, $"v2:{streamIndex}:{revision}:{sourceId}");
+    }
+
+    /// <summary>
+    /// From Jellyfin's <c>SubtitleEncoder.IsCachedSubtitleFresh</c> since commit 805600b, with the same calls in the same
+    /// order. A cache file without a sidecar is stale even if the source is gone, and one whose sidecar names another
+    /// stream or another path is stale too. As in the original, an IOException while the source and the sidecar are read
+    /// means "stale", and every other exception escapes.
+    /// </summary>
+    internal static bool IsCachedSubtitleFreshV2(string cachePath, MediaSourceInfo mediaSource, MediaStream subtitleStream, IFileSystem fileSystem, ICacheFiles files)
+    {
+        if (!files.Exists(cachePath))
+        {
+            return false;
+        }
+
+        if (fileSystem.GetFileInfo(cachePath).Length == 0L)
+        {
+            return false;
+        }
+
+        string metaPath = GetCacheMetaPath(cachePath);
+        if (!files.Exists(metaPath))
+        {
+            return false;
+        }
+
+        try
+        {
+            string? sourcePath = string.IsNullOrEmpty(subtitleStream.Path) ? mediaSource.Path : subtitleStream.Path;
+            int streamIndex = GetStreamIndexForFfmpeg(mediaSource, subtitleStream);
+            string revision = string.Empty;
+            if (sourcePath is not null && files.Exists(sourcePath))
+            {
+                FileSystemMetadata sourceInfo = fileSystem.GetFileInfo(sourcePath);
+                revision = FormatCacheMeta(sourceInfo.Length, sourceInfo.LastWriteTimeUtc);
+            }
+
+            string expected = FormatCacheMetaV2(streamIndex, revision, sourcePath);
             string actual = files.ReadAllText(metaPath);
             return string.Equals(expected, actual, StringComparison.Ordinal);
         }

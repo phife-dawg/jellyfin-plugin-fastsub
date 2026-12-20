@@ -12,7 +12,8 @@ namespace Jellyfin.Plugin.FastSub.Shell;
 /// stream, without side effects. Jellyfin's own <c>SubtitleEncoder.GetSubtitles</c> ("the built-in") resolves the same
 /// pair with <c>GetPlaybackMediaSources(allowMediaProbe: true)</c>, which can start a metadata refresh and queries
 /// every dynamic provider; PREPARE (<see cref="Preparer"/>) must not cause that a second time and uses
-/// <c>GetStaticMediaSources</c>, as Jellyfin's <c>SubtitleController.GetGraphicalSubtitlePath</c> itself does.
+/// <c>GetStaticMediaSources</c>, as Jellyfin's <c>SubtitleController.GetGraphicalSubtitlePath</c> itself does. What the
+/// built-in's way does to the path of a symbolic link is done here too (<see cref="BuiltInRules.ResolveSymlink"/>).
 /// </summary>
 internal static class SourceResolver
 {
@@ -27,11 +28,16 @@ internal static class SourceResolver
     /// Finds the source and the stream. Returns false when PREPARE has nothing to do for the request: no static source
     /// has the id, a metadata probe is pending, or the source has no subtitle stream with that index.
     /// </summary>
+    /// <param name="pathMatters">
+    /// Whether the source must have the path the built-in will see. Without the need it keeps the path of a symbolic link: a
+    /// verdict that is looked up by that path later notices when the link points to another file.
+    /// </param>
     internal static bool TryResolve(
         IMediaSourceManager mediaSources,
         BaseItem item,
         string mediaSourceId,
         int subtitleStreamIndex,
+        bool pathMatters,
         out MediaSourceInfo source,
         out MediaStream stream,
         out bool probePending)
@@ -80,6 +86,11 @@ internal static class SourceResolver
             MediaStream candidate = streams[i];
             if (candidate is not null && candidate.Type == MediaStreamType.Subtitle && candidate.Index == subtitleStreamIndex)
             {
+                if (pathMatters)
+                {
+                    BuiltInRules.ResolveSymlink(found);
+                }
+
                 source = found;
                 stream = candidate;
                 return true;

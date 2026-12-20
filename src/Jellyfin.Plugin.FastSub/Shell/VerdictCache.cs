@@ -183,9 +183,10 @@ internal sealed class NothingToDoVerdict : Verdict
 /// <summary>Every extractable stream was fresh by the built-in's own rule for this version of the file.</summary>
 internal sealed class AllFreshVerdict : Verdict
 {
-    public AllFreshVerdict(FileVersion version, string sourcePath, (int Index, string CachePath)[] required, long expiresAt)
+    public AllFreshVerdict(FileVersion version, string sourcePath, (int Index, string CachePath)[] required, string? streams, long expiresAt)
         : base(expiresAt)
     {
+        Streams = streams;
         Version = version;
         SourcePath = sourcePath;
         Required = required;
@@ -198,6 +199,9 @@ internal sealed class AllFreshVerdict : Verdict
 
     /// <summary>The cache files that were verified fresh, in MediaStreams order. Never empty.</summary>
     public (int Index, string CachePath)[] Required { get; }
+
+    /// <summary>The path and the streams the verdict is about (<see cref="CacheRules.DescribeStreams"/>); null if it does not depend on them.</summary>
+    public string? Streams { get; }
 }
 
 /// <summary>
@@ -236,8 +240,8 @@ internal sealed class VerdictCache
     public void SetNothingToDo(Guid sourceId)
         => _verdicts.Set(sourceId, new NothingToDoVerdict(_limits.Now() + ShellLimits.ToMilliseconds(_limits.VerdictTtl)));
 
-    public void SetAllFresh(Guid sourceId, FileVersion version, string sourcePath, (int Index, string CachePath)[] required)
-        => _verdicts.Set(sourceId, new AllFreshVerdict(version, sourcePath, required, _limits.Now() + ShellLimits.ToMilliseconds(_limits.VerdictTtl)));
+    public void SetAllFresh(Guid sourceId, FileVersion version, string sourcePath, (int Index, string CachePath)[] required, string? streams)
+        => _verdicts.Set(sourceId, new AllFreshVerdict(version, sourcePath, required, streams, _limits.Now() + ShellLimits.ToMilliseconds(_limits.VerdictTtl)));
 
     public void Remove(Guid sourceId) => _verdicts.Remove(sourceId);
 

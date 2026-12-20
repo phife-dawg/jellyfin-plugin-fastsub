@@ -53,6 +53,7 @@ internal sealed class FastSubtitleEncoder : ISubtitleEncoder, IDisposable, IAsyn
     /// it runs as ffmpeg. That path is empty until the server has validated its ffmpeg, after the container is built
     /// (<c>ApplicationHost.RunStartupTasksAsync</c>), so it is read on each request and never here.
     /// </param>
+    /// <param name="rules">The rule set of the running server.</param>
     public FastSubtitleEncoder(
         ISubtitleEncoder inner,
         IMediaSourceManager mediaSources,
@@ -62,14 +63,15 @@ internal sealed class FastSubtitleEncoder : ISubtitleEncoder, IDisposable, IAsyn
         ILogger logger,
         ISubtitleExtractor extractor,
         ShellLimits limits,
-        IMediaEncoder mediaEncoder)
+        IMediaEncoder mediaEncoder,
+        CacheRules rules)
     {
         ArgumentNullException.ThrowIfNull(inner);
         ArgumentNullException.ThrowIfNull(mediaEncoder);
         _inner = inner;
         _shutdown = new CancellationTokenSource();
         _inFlight = new InFlightCalls();
-        _preparer = new Preparer(mediaSources, paths, fileSystem, serverConfig, logger, extractor, limits, _inFlight, _shutdown.Token, serverFfmpegPath: () => mediaEncoder.EncoderPath);
+        _preparer = new Preparer(mediaSources, paths, fileSystem, serverConfig, logger, extractor, limits, _inFlight, _shutdown.Token, rules, serverFfmpegPath: () => mediaEncoder.EncoderPath);
     }
 
     /// <summary>Tests: any preparer, including one that throws.</summary>
@@ -106,13 +108,14 @@ internal sealed class FastSubtitleEncoder : ISubtitleEncoder, IDisposable, IAsyn
 
         if (prepare.IsCompletedSuccessfully)
         {
-            string? pendingFolder = prepare.Result;     // read exactly once
-            return pendingFolder is null
+            string? staleFolder = prepare.Result;     // read exactly once
+            string? folder = staleFolder ?? FolderToCount(mediaSourceId);
+            return folder is null
                 ? _inner.GetSubtitles(item, mediaSourceId, subtitleStreamIndex, outputFormat, startTimeTicks, endTimeTicks, preserveOriginalTimestamps, cancellationToken)
-                : Tracked(pendingFolder, () => _inner.GetSubtitles(item, mediaSourceId, subtitleStreamIndex, outputFormat, startTimeTicks, endTimeTicks, preserveOriginalTimestamps, cancellationToken));
+                : Counted(folder, staleFolder is not null, () => _inner.GetSubtitles(item, mediaSourceId, subtitleStreamIndex, outputFormat, startTimeTicks, endTimeTicks, preserveOriginalTimestamps, cancellationToken));
         }
 
-        return Then(prepare, () => _inner.GetSubtitles(item, mediaSourceId, subtitleStreamIndex, outputFormat, startTimeTicks, endTimeTicks, preserveOriginalTimestamps, cancellationToken));
+        return Then(prepare, mediaSourceId, () => _inner.GetSubtitles(item, mediaSourceId, subtitleStreamIndex, outputFormat, startTimeTicks, endTimeTicks, preserveOriginalTimestamps, cancellationToken));
     }
 
     /// <inheritdoc />
@@ -130,13 +133,14 @@ internal sealed class FastSubtitleEncoder : ISubtitleEncoder, IDisposable, IAsyn
 
         if (prepare.IsCompletedSuccessfully)
         {
-            string? pendingFolder = prepare.Result;
-            return pendingFolder is null
+            string? staleFolder = prepare.Result;
+            string? folder = staleFolder ?? FolderToCount(mediaSource?.Id);
+            return folder is null
                 ? _inner.GetSubtitleFilePath(subtitleStream, mediaSource, cancellationToken)
-                : Tracked(pendingFolder, () => _inner.GetSubtitleFilePath(subtitleStream, mediaSource, cancellationToken));
+                : Counted(folder, staleFolder is not null, () => _inner.GetSubtitleFilePath(subtitleStream, mediaSource, cancellationToken));
         }
 
-        return Then(prepare, () => _inner.GetSubtitleFilePath(subtitleStream, mediaSource, cancellationToken));
+        return Then(prepare, mediaSource?.Id, () => _inner.GetSubtitleFilePath(subtitleStream, mediaSource, cancellationToken));
     }
 
     /// <inheritdoc />
@@ -154,19 +158,25 @@ internal sealed class FastSubtitleEncoder : ISubtitleEncoder, IDisposable, IAsyn
 
         if (prepare.IsCompletedSuccessfully)
         {
-            string? pendingFolder = prepare.Result;
-            return pendingFolder is null
+            string? staleFolder = prepare.Result;
+            string? folder = staleFolder ?? FolderToCount(mediaSource?.Id);
+            return folder is null
                 ? _inner.ExtractAllExtractableSubtitles(mediaSource, cancellationToken)
-                : Tracked(pendingFolder, () => _inner.ExtractAllExtractableSubtitles(mediaSource, cancellationToken));
+                : Counted(folder, staleFolder is not null, () => _inner.ExtractAllExtractableSubtitles(mediaSource, cancellationToken));
         }
 
-        return Then(prepare, () => _inner.ExtractAllExtractableSubtitles(mediaSource, cancellationToken));
+        return Then(prepare, mediaSource?.Id, () => _inner.ExtractAllExtractableSubtitles(mediaSource, cancellationToken));
     }
 
     /// <inheritdoc />
     public Task<string> GetSubtitleFileCharacterSet(MediaStream subtitleStream, string language, MediaSourceInfo mediaSource, CancellationToken cancellationToken)
-        // No PREPARE: the built-in never extracts from the media file here.
-        => _inner.GetSubtitleFileCharacterSet(subtitleStream, language, mediaSource, cancellationToken);
+    {
+        // No PREPARE: the built-in never extracts from the media file here. It may extract from an external file, though.
+        string? folder = FolderToCount(mediaSource?.Id);
+        return folder is null
+            ? _inner.GetSubtitleFileCharacterSet(subtitleStream, language, mediaSource!, cancellationToken)
+            : Counted(folder, mayExtract: false, () => _inner.GetSubtitleFileCharacterSet(subtitleStream, language, mediaSource!, cancellationToken));
+    }
 
     /// <inheritdoc />
     public void Dispose()
@@ -220,70 +230,85 @@ internal sealed class FastSubtitleEncoder : ISubtitleEncoder, IDisposable, IAsyn
         }
     }
 
-    private async Task<T> Then<T>(ValueTask<string?> prepare, Func<Task<T>> call)
+    // Not every call has to be counted. Null: this one need not be, or nothing is known about it.
+    private string? FolderToCount(string? mediaSourceId)
     {
-        string? pendingFolder = null;
         try
         {
-            pendingFolder = await prepare.ConfigureAwait(false);
+            return _preparer.FolderToCount(mediaSourceId);
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
+    private async Task<T> Then<T>(ValueTask<string?> prepare, string? mediaSourceId, Func<Task<T>> call)
+    {
+        string? staleFolder = null;
+        try
+        {
+            staleFolder = await prepare.ConfigureAwait(false);
         }
         catch (Exception)
         {
             // PREPARE failed; the built-in does what it would have done without the plugin.
         }
 
-        return pendingFolder is null
+        string? folder = staleFolder ?? FolderToCount(mediaSourceId);
+        return folder is null
             ? await call().ConfigureAwait(false)                // the built-in's exceptions pass through untouched
-            : await Tracked(pendingFolder, call).ConfigureAwait(false);
+            : await Counted(folder, staleFolder is not null, call).ConfigureAwait(false);
     }
 
-    private async Task Then(ValueTask<string?> prepare, Func<Task> call)
+    private async Task Then(ValueTask<string?> prepare, string? mediaSourceId, Func<Task> call)
     {
-        string? pendingFolder = null;
+        string? staleFolder = null;
         try
         {
-            pendingFolder = await prepare.ConfigureAwait(false);
+            staleFolder = await prepare.ConfigureAwait(false);
         }
         catch (Exception)
         {
         }
 
-        if (pendingFolder is null)
+        string? folder = staleFolder ?? FolderToCount(mediaSourceId);
+        if (folder is null)
         {
             await call().ConfigureAwait(false);
         }
         else
         {
-            await Tracked(pendingFolder, call).ConfigureAwait(false);
+            await Counted(folder, staleFolder is not null, call).ConfigureAwait(false);
         }
     }
 
-    // PREPARE saw stale streams and left them stale: the built-in is expected to start ffmpeg and to hold its
-    // per-output locks for the whole run (SubtitleEncoder.ExtractAllExtractableSubtitles). The call is counted for as
-    // long as it runs; meanwhile PREPARE starts no extraction for that folder.
-    private async Task<T> Tracked<T>(string pendingFolder, Func<Task<T>> call)
+    // The call is counted for as long as it runs. mayExtract: PREPARE saw stale streams and left them stale, so the built-in
+    // is expected to start ffmpeg and to hold its per-output locks for the whole run
+    // (SubtitleEncoder.ExtractAllExtractableSubtitles); meanwhile PREPARE starts no extraction for that folder.
+    private async Task<T> Counted<T>(string folder, bool mayExtract, Func<Task<T>> call)
     {
-        _inFlight.Enter(pendingFolder);                         // never throws
+        _inFlight.Enter(folder, mayExtract);                    // never throws
         try
         {
             return await call().ConfigureAwait(false);
         }
         finally
         {
-            _inFlight.Exit(pendingFolder);                      // never throws
+            _inFlight.Exit(folder, mayExtract);                 // never throws
         }
     }
 
-    private async Task Tracked(string pendingFolder, Func<Task> call)
+    private async Task Counted(string folder, bool mayExtract, Func<Task> call)
     {
-        _inFlight.Enter(pendingFolder);
+        _inFlight.Enter(folder, mayExtract);
         try
         {
             await call().ConfigureAwait(false);
         }
         finally
         {
-            _inFlight.Exit(pendingFolder);
+            _inFlight.Exit(folder, mayExtract);
         }
     }
 }

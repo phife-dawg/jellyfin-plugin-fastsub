@@ -265,6 +265,23 @@ internal sealed class FallbackLog
         }
     }
 
+    /// <summary>
+    /// The server replaced sidecars FastSub had written by others: it judges the cache by a rule FastSub does not know.
+    /// </summary>
+    public void NotAccepted(string? sourcePath)
+    {
+        try
+        {
+            if (ShouldWarn("not-accepted", _limits.WarningInterval))
+            {
+                _logger.LogWarning("FastSub: Jellyfin did not accept the subtitle files made for {File} and extracted them again; the file is left to the built-in extraction from now on", LogText.FileName(sourcePath));
+            }
+        }
+        catch (Exception)
+        {
+        }
+    }
+
     /// <summary>The plugin configuration could not be read. At most once per ConfigRetryHoldOff.</summary>
     public void ConfigurationUnreadable(Exception? exception)
     {

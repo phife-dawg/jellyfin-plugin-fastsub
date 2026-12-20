@@ -1,22 +1,26 @@
 using System;
+using MediaBrowser.Model.Dto;
 using MediaBrowser.Model.Entities;
 
 namespace Jellyfin.Plugin.FastSub.Shell;
 
 /// <summary>
-/// One subtitle stream that Jellyfin's own <c>SubtitleEncoder</c> treats as extractable: the stream object from
-/// <c>MediaSourceInfo.MediaStreams</c>, the extension of its cache file, the cache path, and the source path its
-/// freshness is judged against.
+/// One subtitle stream that Jellyfin's own <c>SubtitleEncoder</c> treats as extractable: its media source, the stream
+/// object from <c>MediaSourceInfo.MediaStreams</c>, the extension of its cache file, the cache path, and the source path
+/// its freshness is judged against.
 /// </summary>
 internal sealed class StaleStream
 {
-    public StaleStream(MediaStream stream, string extension, string cachePath, string sourcePath)
+    public StaleStream(MediaSourceInfo source, MediaStream stream, string extension, string cachePath, string sourcePath)
     {
+        Source = source;
         Stream = stream;
         Extension = extension;
         CachePath = cachePath;
         SourcePath = sourcePath;
     }
+
+    public MediaSourceInfo Source { get; }
 
     public MediaStream Stream { get; }
 
@@ -55,5 +59,8 @@ internal static class ShellReason
     public const string CommitFailed = "CommitFailed";
     public const string MetaWriteFailed = "MetaWriteFailed";
     public const string PostconditionFailed = "PostconditionFailed";
+
+    /// <summary>The server did not accept files written for exactly this file, path and stream list.</summary>
+    public const string NotAccepted = "NotAccepted";
     public const string InternalError = "InternalError";
 }

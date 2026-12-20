@@ -1,15 +1,15 @@
 {
   "category": "General",
-  "changelog": "First release.",
+  "changelog": "FastSub now looks at the server\u0027s subtitle code instead of its version number, so it normally keeps working after a Jellyfin update that did not touch that code. If it does not recognise the code, it stays inactive and says so in the log. It also supports the subtitle cache format of Jellyfin\u0027s current unstable builds. If its repository is added in Jellyfin, later versions are installed automatically and become active when the server is next restarted.",
   "description": "Extracts subtitles from Matroska files through the file\u0027s index instead of reading the whole file.",
   "guid": "6205220b-24d5-4ef8-9ab6-34fb8cac75e8",
   "name": "FastSub",
   "overview": "Fast subtitle extraction for Matroska files.",
   "owner": "phife-dawg",
   "targetAbi": "12.4.0.0",
-  "timestamp": "2026-11-22T00:00:00.0000000Z",
-  "version": "0.1.0.0",
+  "timestamp": "2026-12-20T05:00:00.0000000Z",
+  "version": "0.2.0.0",
   "status": "Active",
-  "autoUpdate": false,
+  "autoUpdate": true,
   "assemblies": []
 }
